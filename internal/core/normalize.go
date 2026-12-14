@@ -39,6 +39,34 @@ type NormalizedCommand struct {
 	// file other than literal /dev/null. A SAFE rule for the program cannot
 	// authorize this separate effect performed by the shell.
 	WritesFiles bool
+	// GitDirectories maps a normalized git segment to the directories its
+	// `git -C` options select, each folded into one path (relative to the
+	// caller's directory unless absolute). Git resolves the segment's
+	// relative paths there, not in the caller's directory (#36). The
+	// normalized segment itself no longer shows the option.
+	GitDirectories map[string][]string
+}
+
+// addGitDirectories records that segment runs in each of dirs.
+func (n *NormalizedCommand) addGitDirectories(segment string, dirs ...string) {
+	if len(dirs) == 0 {
+		return
+	}
+	if n.GitDirectories == nil {
+		n.GitDirectories = map[string][]string{}
+	}
+	for _, dir := range dirs {
+		if !slices.Contains(n.GitDirectories[segment], dir) {
+			n.GitDirectories[segment] = append(n.GitDirectories[segment], dir)
+		}
+	}
+}
+
+// mergeGitDirectories copies every directory inner recorded.
+func (n *NormalizedCommand) mergeGitDirectories(inner *NormalizedCommand) {
+	for segment, dirs := range inner.GitDirectories {
+		n.addGitDirectories(segment, dirs...)
+	}
 }
 
 // Command wrapper prefixes to strip
@@ -506,6 +534,7 @@ func normalizeCommandDepth(cmd string, depth int) *NormalizedCommand {
 	result.HasSubshell = len(substitutions) > 0
 	appendInner := func(inner *NormalizedCommand) {
 		result.Segments = append(result.Segments, inner.Segments...)
+		result.mergeGitDirectories(inner)
 		result.OriginalOptionSegments = append(result.OriginalOptionSegments, inner.OriginalOptionSegments...)
 		result.StrippedWrappers = append(result.StrippedWrappers, inner.StrippedWrappers...)
 		result.ParseError = result.ParseError || inner.ParseError
@@ -592,6 +621,7 @@ func normalizeCommandDepth(cmd string, depth int) *NormalizedCommand {
 			if (tokens[0] == "git" || cloudGlobalOptions[tokens[0]] != nil) && len(tokens) > 1 {
 				originalOptionCommand = joinNormalizedTokens(tokens)
 			}
+			gitDirectory, hasGitDirectory := gitDashCDirectory(tokens)
 			tokens, opaque, valid := normalizeGitTokens(tokens)
 			result.Opaque = result.Opaque || opaque
 			result.ParseError = result.ParseError || !valid
@@ -599,6 +629,9 @@ func normalizeCommandDepth(cmd string, depth int) *NormalizedCommand {
 			result.Opaque = result.Opaque || opaque
 			result.ParseError = result.ParseError || !valid
 			normalized := joinNormalizedTokens(tokens)
+			if hasGitDirectory {
+				result.addGitDirectories(normalized, gitDirectory)
+			}
 			if originalOptionCommand != "" && originalOptionCommand != normalized {
 				result.OriginalOptionSegments = append(result.OriginalOptionSegments, originalOptionCommand)
 			}

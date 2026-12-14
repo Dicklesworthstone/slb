@@ -95,6 +95,51 @@ func normalizeGitTokens(tokens []string) (normalized []string, opaque, valid boo
 	return tokens, true, false
 }
 
+// gitDashCDirectory folds the `-C` options among Git's global options into the
+// directory Git runs in, relative to the caller's directory unless absolute
+// (`-C a -C b` is `a/b`; an absolute value restarts the path; an empty value
+// changes nothing). ok is false when there is no `-C`, or when a value is
+// computed and the directory cannot be known statically. Like
+// normalizeGitTokens it stops at the subcommand or at an option it does not
+// know.
+func gitDashCDirectory(tokens []string) (dir string, ok bool) {
+	if len(tokens) < 2 || filepath.Base(tokens[0]) != "git" {
+		return "", false
+	}
+	for i := 1; i < len(tokens); i++ {
+		option := tokens[i]
+		if !strings.HasPrefix(option, "-") {
+			break
+		}
+		if _, flag := gitGlobalFlags[option]; flag {
+			continue
+		}
+		name, _, equals := strings.Cut(option, "=")
+		spec, known := gitGlobalValueOptions[name]
+		if !known || (equals && !spec.Equals) {
+			break
+		}
+		if equals {
+			continue
+		}
+		i++
+		if i == len(tokens) || name != "-C" {
+			continue
+		}
+		value := tokens[i]
+		switch {
+		case value == "":
+		case optionTokenIsDynamic(value):
+			return "", false
+		case filepath.IsAbs(value) || !ok:
+			dir, ok = value, true
+		default:
+			dir = filepath.Join(dir, value)
+		}
+	}
+	return dir, ok
+}
+
 // The shell tokenizer deliberately does not evaluate expansion. Quote removal
 // loses whether a metacharacter was literal, so ambiguity stays conservative.
 func optionTokenIsDynamic(token string) bool {

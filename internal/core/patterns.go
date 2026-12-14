@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -104,10 +106,13 @@ func (e *PatternEngine) ClassifyCommand(cmd, cwd string) (result *MatchResult) {
 	} else {
 		checkCmd = cmd
 	}
+	rawCheckCmd := checkCmd
 	if cwd != "" || ExtractCommandName(checkCmd) == "rm" {
 		checkCmd = ResolvePathsInCommand(checkCmd, cwd)
 	}
-	if tier, pattern := e.classifySegment(checkCmd); pattern != "" {
+	tier, pattern := e.classifySegment(checkCmd)
+	tier, pattern = e.classifyGitDirectoryReadings(rawCheckCmd, cwd, normalized.GitDirectories[rawCheckCmd], tier, pattern)
+	if pattern != "" {
 		result.Tier, result.MatchedPattern = tier, pattern
 		result.IsSafe = tier == RiskTier(RiskSafe)
 		result.NeedsApproval = !result.IsSafe
@@ -140,11 +145,14 @@ func (e *PatternEngine) classifyCompoundCommand(normalized *NormalizedCommand, c
 	result := &MatchResult{MatchedSegments: []SegmentMatch{}}
 	highestTier := RiskTier("")
 	for _, segment := range normalized.Segments {
+		rawSegment := segment
 		if cwd != "" || ExtractCommandName(segment) == "rm" {
 			segment = ResolvePathsInCommand(segment, cwd)
 		}
 		segmentMatch := SegmentMatch{Segment: segment}
 		segmentMatch.Tier, segmentMatch.MatchedPattern = e.classifySegment(segment)
+		segmentMatch.Tier, segmentMatch.MatchedPattern = e.classifyGitDirectoryReadings(
+			rawSegment, cwd, normalized.GitDirectories[rawSegment], segmentMatch.Tier, segmentMatch.MatchedPattern)
 		if segmentMatch.MatchedPattern == "" {
 			segmentMatch.Tier, segmentMatch.MatchedPattern = sqlDeleteFallback(segment)
 		}
@@ -208,6 +216,42 @@ func (e *PatternEngine) classifySegment(segment string) (RiskTier, string) {
 		}
 	}
 	return tier, pattern
+}
+
+// classifyGitDirectoryReadings also classifies segment with its relative
+// paths resolved in each directory its `git -C` options selected, and keeps
+// the riskier result (#36). Git writes `git -C repo diff --output=./x` to
+// repo/x, while the caller's directory may be anywhere, so a rule written
+// for the file Git actually writes has to see that path. The caller's reading
+// passed in is kept, so a rule written for it still applies; as for xargs,
+// an unmatched reading ranks above SAFE, so neither reading's allowlist match
+// can clear the other.
+func (e *PatternEngine) classifyGitDirectoryReadings(segment, cwd string, dirs []string, tier RiskTier, pattern string) (RiskTier, string) {
+	for _, dir := range dirs {
+		readingTier, readingPattern := e.classifySegment(ResolvePathsInCommand(segment, gitRunDirectory(cwd, dir)))
+		if xargsRank(readingTier, readingPattern) > xargsRank(tier, pattern) {
+			tier, pattern = readingTier, readingPattern
+		}
+	}
+	return tier, pattern
+}
+
+// gitRunDirectory is the directory `git -C dir` runs in when started in cwd.
+// A leading `~` is the user's home, as the shell expands it before Git runs.
+// With no cwd a relative dir stays relative, as ResolvePathsInCommand keeps
+// relative paths without one.
+func gitRunDirectory(cwd, dir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if dir == "~" {
+			dir = home
+		} else if strings.HasPrefix(dir, "~/") {
+			dir = filepath.Join(home, dir[2:])
+		}
+	}
+	if filepath.IsAbs(dir) || cwd == "" {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(cwd, dir)
 }
 
 func xargsRank(tier RiskTier, pattern string) int {

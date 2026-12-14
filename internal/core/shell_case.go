@@ -152,6 +152,7 @@ func normalizeCaseCommand(raw string, depth int) (*NormalizedCommand, bool) {
 	appendCommand := func(command string, executable bool) {
 		inner := normalizeCommandDepth(command, depth+1)
 		result.Segments = append(result.Segments, inner.Segments...)
+		result.mergeGitDirectories(inner)
 		result.OriginalOptionSegments = append(result.OriginalOptionSegments, inner.OriginalOptionSegments...)
 		result.StrippedWrappers = append(result.StrippedWrappers, inner.StrippedWrappers...)
 		result.HasSubshell = result.HasSubshell || inner.HasSubshell
