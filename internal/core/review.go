@@ -239,6 +239,9 @@ func (rs *ReviewService) submitReview(opts ReviewOptions, delegated *db.Delegate
 	if opts.SessionKey == "" {
 		return nil, ErrMissingSessionKey
 	}
+	if rs.config.ApprovalPolicy.Normalized() == db.ApprovalPolicyHostAttested {
+		return nil, db.ErrHostAttestationRequired
+	}
 	review := &db.Review{
 		RequestID: opts.RequestID, ReviewerSessionID: opts.SessionID,
 		Decision: opts.Decision, Responses: opts.Responses, Comments: opts.Comments,
@@ -287,6 +290,9 @@ func ReviewPolicyResolver(configPath string, delegated *db.DelegatedReviewerIden
 		var settings db.ReviewSettings
 		if request == nil {
 			return settings, errors.New("request is required for review policy check")
+		}
+		if request.ApprovalPolicy.Normalized() == db.ApprovalPolicyHostAttested {
+			return settings, fmt.Errorf("%w: %w", db.ErrModeDowngradeForbidden, db.ErrHostAttestationRequired)
 		}
 		if decision != db.DecisionApprove && decision != db.DecisionReject {
 			return settings, ErrInvalidDecision
@@ -424,6 +430,9 @@ func (rs *ReviewService) CanReview(sessionID, requestID string, decision db.Deci
 	request, err := rs.db.GetRequest(requestID)
 	if err != nil {
 		return false, fmt.Sprintf("request not found: %v", err)
+	}
+	if request.ApprovalPolicy.Normalized() == db.ApprovalPolicyHostAttested {
+		return false, db.ErrHostAttestationRequired.Error()
 	}
 	if !CanApprove(request.Status) && (request.Status != db.StatusApproved || decision != db.DecisionReject) {
 		return false, fmt.Sprintf("request cannot be reviewed (status: %s)", request.Status)

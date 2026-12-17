@@ -109,6 +109,9 @@ func (db *DB) ApplyReview(review *Review, sessionKey string, policy ReviewPolicy
 	if review.Decision != DecisionApprove && review.Decision != DecisionReject {
 		return nil, ErrReviewInvalidDecision
 	}
+	if policy.ApprovalPolicy.Normalized() == ApprovalPolicyHostAttested {
+		return nil, ErrHostAttestationRequired
+	}
 	if review.Decision == DecisionApprove && policy.ResolveSettings == nil &&
 		policy.ApprovalPolicy.Normalized() == ApprovalPolicyIndependent && !independentIdentityAttested() {
 		// Fail closed for every approval entry point (CLI, TUI, RPC and
@@ -153,6 +156,9 @@ func (db *DB) ApplyReview(review *Review, sessionKey string, policy ReviewPolicy
 		}
 		if !request.ApprovalPolicy.Valid() {
 			return fmt.Errorf("unknown request approval policy %q", request.ApprovalPolicy)
+		}
+		if request.ApprovalPolicy.Normalized() == ApprovalPolicyHostAttested {
+			return fmt.Errorf("%w: %w", ErrModeDowngradeForbidden, ErrHostAttestationRequired)
 		}
 		if (policy.ExpectedCommandHash != "" && request.Command.Hash != policy.ExpectedCommandHash) ||
 			(policy.ExpectedProjectPath != "" && request.ProjectPath != policy.ExpectedProjectPath) ||
@@ -200,6 +206,9 @@ func (db *DB) ApplyReview(review *Review, sessionKey string, policy ReviewPolicy
 		}
 		if err := policy.validate(); err != nil {
 			return err
+		}
+		if policy.ApprovalPolicy.Normalized() == ApprovalPolicyHostAttested {
+			return ErrHostAttestationRequired
 		}
 		if accepted.Decision == DecisionApprove {
 			if policy.ApprovalPolicy.Normalized() == ApprovalPolicyIndependent && !independentIdentityAttested() {

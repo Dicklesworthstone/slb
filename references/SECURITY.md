@@ -190,6 +190,58 @@ are not evidence that an independent person or model approved the action.
 These checks prevent accidental evidence reuse through normal SLB operations.
 They do not make mutable local storage tamper-proof against the same OS user.
 
+- **Optional same-host peer review** (advisory local workflow) and **opt-in host-attested approval** (enforcing-host contract) remain distinct evidence categories. Local configuration still allows only `independent` and `same_host`; a requester cannot enable `host_attested` through `.slb/config.toml` or supply self-reported identities to a host-attested request.
+
+## Opt-in host-attested approval contract (issue #35)
+
+An enforcing host authority that verifies principals and mediates execution can
+opt into `core.NewHostAttestedService` (mode `host_attested`, policy
+`host_attested`, assurance `host_attested`). This contract does not alter the
+default `independent` fail-closed behavior for unattested local CLIs and does
+not weaken or relabel advisory `same_host` peer review.
+
+- **Immutable authority provenance**: Proposer, reviewer, and enforcer
+  identities are supplied as host-verified `db.HostPrincipalAttestation` values
+  (for example, Ed25519-signed chains pinned to the enforcing host's trust
+  anchor via `db.NewEd25519HostVerifier`). Each chain distinguishes controlling
+  `authority` and `delegate` links from `neutral_provisioner` links (such as a
+  shared OS session daemon). Independence checks require disjoint controlling
+  authority sets and reject cross-chain role mismatches, so restarted proposers
+  and multiple leaf identities under one delegate cannot bypass self-review or
+  inflate quorum, while independent principals provisioned by the same neutral
+  session daemon remain eligible.
+- **Resolved effect, target generation, and policy revision**: Each request
+  binds an immutable `db.HostEffectBinding` (`EffectDigest`,
+  `TargetGeneration`, canonically sorted `Targets`, `PolicyRevision`, and
+  `ActionScope`) in addition to the command hash. Before consuming approval,
+  `ClaimDecision` compares live resolved state against the approved binding;
+  any target generation/digest drift, effect drift, or policy revision change
+  durably invalidates the prior approval and refuses dispatch so a replacement
+  object receives zero effects until a new request is reviewed.
+- **Strict expiry and late objections**: Request, review, attestation, and
+  dispatch deadlines enforce strict `now < expires_at`. Eligible independent
+  reviewers may submit objections after quorum until the single-use claim
+  commits under SQLite's `BEGIN IMMEDIATE` writer reservation, preserving
+  `any_rejection_blocks`, `human_breaks_tie`, and `first_wins` conflict rules.
+- **Single-use consumption and lost-ack recovery**: `host_attested_decisions`
+  enforces at most one committed decision per request (`UNIQUE(request_id)`).
+  Once claimed, repeated or concurrent `ClaimDecision` calls fail closed with
+  `db.ErrApprovalAlreadyConsumed` and never replay permission. After a lost
+  acknowledgement, the owning enforcer reconciles committed state via
+  `RecoverDecision` or retries exact terminal reporting via `RecordOutcome`;
+  recovered records always report `Recovered: true`, `Permitted: false`, and
+  `PermitReplayable: false` without mutating terminal state or emitting
+  duplicate journal events.
+- **No silent downgrade**: Legacy local review, verification, and shell
+  execution paths (`ApplyReview`, `VerifyRequestApproval`,
+  `ClaimRequestExecution`, `ExecuteApprovedRequest`) refuse `host_attested`
+  requests, and `HostAttestedService` refuses advisory `same_host` requests or
+  modes.
+
+These guarantees hold when the enforcing host owns the signing trust anchor,
+evaluates live target generations/policy revisions at dispatch, and protects
+its storage boundary from untrusted processes.
+
 ### Local Git history
 
 Optional Git export copies committed request-journal metadata with its original
@@ -346,6 +398,7 @@ assurance. SAFE configuration is operator policy, not process isolation.
 ## Table of Contents
 - [Reviewer Identity Security Boundary](#reviewer-identity-security-boundary-issue-30)
 - [Optional Same-Host Peer Review](#optional-same-host-peer-review-issue-31)
+- [Opt-In Host-Attested Approval Contract](#opt-in-host-attested-approval-contract-issue-35)
 - [Local Daemon Discovery](#local-daemon-discovery-issue-33)
 - [Workflow Checks](#workflow-checks)
 - [Execution Verification Gates](#execution-verification-gates)

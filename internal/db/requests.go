@@ -33,6 +33,9 @@ func (db *DB) CreateRequest(r *Request) error {
 	if !r.ApprovalPolicy.Valid() {
 		return fmt.Errorf("unknown approval policy %q", r.ApprovalPolicy)
 	}
+	if r.ApprovalPolicy == ApprovalPolicyHostAttested {
+		return ErrHostAttestationRequired
+	}
 	// Generate UUID if not set
 	if r.ID == "" {
 		r.ID = uuid.New().String()

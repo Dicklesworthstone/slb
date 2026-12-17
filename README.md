@@ -196,6 +196,37 @@ until SLB commits the execution or authorization claim. The current
 escalates, or leaves the request approved. A negative vote never grants a new
 approval or renews an existing deadline.
 
+### Opt-In Host-Attested Approval Contract
+
+When an enforcing host or broker owns identity verification and execution
+dispatch, it can opt into SLB's `host_attested` approval contract
+(`core.NewHostAttestedService`) instead of advisory `same_host` peer review:
+
+- **Host-verified principal chains**: Requests, reviews, and dispatch claims
+  carry host-signed authority provenance chains (`db.PrincipalChain`) rather
+  than self-reported agent names or model labels. Quorum and self-review are
+  evaluated over controlling authority/delegate provenance: a restarted proposer
+  is blocked, two identities controlled by one delegate count as at most one
+  reviewer, and genuinely independent principals sharing a neutral session
+  provisioner are not excluded.
+- **Resolved effect, target generation, policy revision, and strict expiry**:
+  Approvals bind a canonical effect digest, resolved target generation(s), an
+  enforcing-host policy revision, and a strict deadline (`now < expires_at`).
+  Mutating or replacing a target object or changing the policy revision before
+  dispatch invalidates prior approval even when the raw command text is
+  unchanged, requiring a fresh review with zero effects on the replacement.
+- **Single-use decision and explicit lost-ack recovery**: Dispatch atomically
+  consumes the approval once under SQLite's writer lock, preserving late
+  objection/veto semantics until claim commit, and returns a narrowly scoped
+  single-use decision (`HostApprovalDecision`). Repeated or concurrent claims
+  never replay consumed permission; lost acknowledgements are reconciled
+  explicitly through `RecoverDecision` or idempotent `RecordOutcome` retries
+  (both returning `Permitted: false`, `PermitReplayable: false`).
+- **No silent mode downgrade**: `host_attested` requests and advisory
+  `same_host` reviews carry distinct mode/policy/assurance markers and never
+  satisfy or silently downgrade into one another. See
+  [references/SECURITY.md](references/SECURITY.md#opt-in-host-attested-approval-contract-issue-35).
+
 ## Commands Reference
 
 ### Session Management

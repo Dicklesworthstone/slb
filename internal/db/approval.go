@@ -56,6 +56,9 @@ func verifyApprovalTx(tx *sql.Tx, request *Request, now time.Time) error {
 	if !request.ApprovalPolicy.Valid() {
 		return deny("unknown approval policy %q", request.ApprovalPolicy)
 	}
+	if request.ApprovalPolicy.Normalized() == ApprovalPolicyHostAttested {
+		return fmt.Errorf("%w: %w", ErrInvalidApprovalProof, ErrHostAttestationRequired)
+	}
 	switch request.RiskTier {
 	case RiskTierCaution, RiskTierDangerous, RiskTierCritical:
 	default:
@@ -135,6 +138,9 @@ func verifyReviewEvidenceTx(tx *sql.Tx, request *Request, now time.Time) (review
 		// shared database or older binary previously admitted its signature.
 		if !sessionProject.Valid || sessionProject.String != request.ProjectPath {
 			return deny("reviewer session %s belongs to another project", sessionID)
+		}
+		if IsHostAttestedSessionID(sessionID) {
+			return deny("host-attested provenance session %s cannot authorize local review", sessionID)
 		}
 		if _, err := ValidateReviewSessionProvenance(sessionID, sessionProgram.String, sessionEnded.Valid); err != nil {
 			return deny("invalid cross-project provenance for reviewer session %s", sessionID)

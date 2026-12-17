@@ -35,6 +35,9 @@ func (db *DB) claimRequestExecution(expected *Request, execution *Execution, ses
 	if expected == nil || expected.ID == "" || expected.Status != StatusApproved {
 		return fmt.Errorf("%w: an approved request snapshot is required", ErrInvalidTransition)
 	}
+	if expected.ApprovalPolicy.Normalized() == ApprovalPolicyHostAttested {
+		return fmt.Errorf("%w: %w", ErrModeDowngradeForbidden, ErrHostAttestationRequired)
+	}
 	if execution == nil || execution.ExecutedAt == nil || execution.ExecutedBySessionID == "" || execution.LogPath == "" {
 		return fmt.Errorf("execution identity, timestamp and log path are required")
 	}
@@ -202,6 +205,7 @@ func (db *DB) completeRequestExecution(id string, status RequestStatus, executio
 		UPDATE requests SET status = ?, resolved_at = ?,
 			execution_exit_code = ?, execution_duration_ms = ?
 		WHERE id = ? AND status = 'executing'
+			AND approval_policy <> 'host_attested'
 			AND execution_executed_by_session_id = ? AND execution_log_path = ?
 	`, string(status), time.Now().UTC().Format(time.RFC3339), execution.ExitCode, execution.DurationMs,
 			id, execution.ExecutedBySessionID, execution.LogPath)

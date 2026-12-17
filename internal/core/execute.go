@@ -17,7 +17,7 @@ import (
 // Execution errors.
 var (
 	ErrRequestNotApproved  = errors.New("request is not approved")
-	ErrApprovalExpired     = errors.New("approval has expired")
+	ErrApprovalExpired     = db.ErrApprovalExpired
 	ErrCommandHashMismatch = errors.New("command hash does not match")
 	ErrTierEscalated       = errors.New("current policy requires higher tier than approved")
 	ErrAlreadyExecuted     = errors.New("request has already been executed")
@@ -155,6 +155,9 @@ func (e *Executor) ExecuteApprovedRequest(ctx context.Context, opts ExecuteOptio
 	if err != nil {
 		return nil, fmt.Errorf("getting request: %w", err)
 	}
+	if request.ApprovalPolicy.Normalized() == db.ApprovalPolicyHostAttested {
+		return nil, fmt.Errorf("%w: %w", db.ErrModeDowngradeForbidden, db.ErrHostAttestationRequired)
+	}
 	if opts.ExpectedCommandHash != "" && opts.ExpectedCommandHash != request.Command.Hash {
 		return nil, fmt.Errorf("%w: command changed since execution was requested", ErrCommandHashMismatch)
 	}
@@ -185,8 +188,8 @@ func (e *Executor) ExecuteApprovedRequest(ctx context.Context, opts ExecuteOptio
 		return nil, fmt.Errorf("%w: status is %s", ErrRequestNotApproved, request.Status)
 	}
 
-	// Gate 2: Approval must not be expired
-	if request.ApprovalExpiresAt != nil && time.Now().After(*request.ApprovalExpiresAt) {
+	// Gate 2: Approval must not be expired (strict: now < expires_at)
+	if request.ApprovalExpiresAt != nil && !time.Now().Before(*request.ApprovalExpiresAt) {
 		return nil, ErrApprovalExpired
 	}
 
@@ -396,6 +399,9 @@ func (e *Executor) CanExecute(requestID string) (bool, string) {
 		return false, fmt.Sprintf("request not found: %v", err)
 	}
 
+	if request.ApprovalPolicy.Normalized() == db.ApprovalPolicyHostAttested {
+		return false, db.ErrHostAttestationRequired.Error()
+	}
 	if request.Status == db.StatusExecuting {
 		return false, "request is already being executed"
 	}
@@ -405,7 +411,7 @@ func (e *Executor) CanExecute(requestID string) (bool, string) {
 	if request.Status != db.StatusApproved {
 		return false, fmt.Sprintf("request is not approved (status: %s)", request.Status)
 	}
-	if request.ApprovalExpiresAt != nil && time.Now().After(*request.ApprovalExpiresAt) {
+	if request.ApprovalExpiresAt != nil && !time.Now().Before(*request.ApprovalExpiresAt) {
 		return false, "approval has expired"
 	}
 

@@ -267,6 +267,9 @@ func checkCrossProjectReviewPolicy(reader PolicyReader, request *db.Request, cfg
 // even if the command now happens to match a SAFE rule.
 func checkApprovalPolicy(request *db.Request, current string) error {
 	stored := request.ApprovalPolicy.Normalized()
+	if stored == db.ApprovalPolicyHostAttested {
+		return fmt.Errorf("%w: %w", db.ErrModeDowngradeForbidden, db.ErrHostAttestationRequired)
+	}
 	if !stored.Valid() || stored != db.ApprovalPolicy(current) {
 		return fmt.Errorf("%w: request approval policy is %q, current policy is %q; submit a new request", ErrApprovalPolicyChanged, stored, current)
 	}

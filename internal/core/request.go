@@ -166,6 +166,9 @@ func (rc *RequestCreator) createRequestOnce(ctx context.Context, opts CreateRequ
 	if opts.RequireDryRun && !rc.config.EnableDryRun {
 		return nil, fmt.Errorf("%w: dry runs are disabled by configuration", ErrPreflightRequired)
 	}
+	if rc.config != nil && rc.config.ApprovalPolicy.Normalized() == db.ApprovalPolicyHostAttested {
+		return nil, db.ErrHostAttestationRequired
+	}
 
 	// Step 1: Validate session exists and is active
 	session, err := rc.db.GetSession(opts.SessionID)

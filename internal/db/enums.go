@@ -3,13 +3,38 @@ package db
 
 import "errors"
 
+// ApprovalMode explicitly distinguishes advisory local peer-review workflows
+// from mandatory host-attested approvals and unattested local default policy.
+// A host-attested mandatory approval can never be silently downgraded to advisory.
+type ApprovalMode string
+
+const (
+	ApprovalModeUnattestedLocal  ApprovalMode = "unattested_local"
+	ApprovalModeAdvisorySameHost ApprovalMode = "advisory_same_host"
+	ApprovalModeHostAttested     ApprovalMode = "host_attested"
+)
+
+// Valid reports whether m is a recognized approval mode.
+func (m ApprovalMode) Valid() bool {
+	switch m {
+	case ApprovalModeUnattestedLocal, ApprovalModeAdvisorySameHost, ApprovalModeHostAttested:
+		return true
+	default:
+		return false
+	}
+}
+
 // ApprovalPolicy names the kind of review a request requires. Same-host review
-// is an explicit mistake-prevention workflow, not independent authorization.
+// is an explicit advisory mistake-prevention workflow, not independent
+// authorization. Host-attested approval is an opt-in mandatory contract bound
+// to enforcing-host attested principal chains, resolved effect digest, target
+// generation, policy revision, and strict expiry.
 type ApprovalPolicy string
 
 const (
-	ApprovalPolicyIndependent ApprovalPolicy = "independent"
-	ApprovalPolicySameHost    ApprovalPolicy = "same_host"
+	ApprovalPolicyIndependent  ApprovalPolicy = "independent"
+	ApprovalPolicySameHost     ApprovalPolicy = "same_host"
+	ApprovalPolicyHostAttested ApprovalPolicy = "host_attested"
 )
 
 // Normalized gives historical requests and zero-value callers the secure
@@ -21,15 +46,38 @@ func (p ApprovalPolicy) Normalized() ApprovalPolicy {
 	return p
 }
 
+// Valid reports whether p is a recognized stored approval policy.
 func (p ApprovalPolicy) Valid() bool {
 	p = p.Normalized()
+	return p == ApprovalPolicyIndependent || p == ApprovalPolicySameHost || p == ApprovalPolicyHostAttested
+}
+
+// ValidForLocalConfig reports whether p may be selected in local project/user
+// configuration. Host-attested approvals require an enforcing host trust anchor
+// and cannot be forged through local configuration files.
+func (p ApprovalPolicy) ValidForLocalConfig() bool {
+	p = p.Normalized()
 	return p == ApprovalPolicyIndependent || p == ApprovalPolicySameHost
+}
+
+// Mode returns the explicit approval assurance mode for p.
+func (p ApprovalPolicy) Mode() ApprovalMode {
+	switch p.Normalized() {
+	case ApprovalPolicySameHost:
+		return ApprovalModeAdvisorySameHost
+	case ApprovalPolicyHostAttested:
+		return ApprovalModeHostAttested
+	default:
+		return ApprovalModeUnattestedLocal
+	}
 }
 
 func (p ApprovalPolicy) Label() string {
 	switch p.Normalized() {
 	case ApprovalPolicySameHost:
 		return "same-host peer review (low assurance; not independently authenticated authorization)"
+	case ApprovalPolicyHostAttested:
+		return "host-attested mandatory approval (enforcing-host attested principals, resolved effect, target generation, and policy revision)"
 	case ApprovalPolicyIndependent:
 		return "independently authenticated authorization required"
 	default:
@@ -45,6 +93,7 @@ type ReviewAssurance string
 const (
 	AssuranceSameHost      ReviewAssurance = "same_host"
 	AssuranceIndependent   ReviewAssurance = "independent"
+	AssuranceHostAttested  ReviewAssurance = "host_attested"
 	AssuranceLegacyLocal   ReviewAssurance = "legacy_local"
 	AssuranceLegacyUnknown ReviewAssurance = "legacy_unknown"
 	AssurancePolicyAuto    ReviewAssurance = "policy_auto"

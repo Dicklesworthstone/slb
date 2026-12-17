@@ -228,6 +228,11 @@ ALTER TABLE reviews ADD COLUMN signature_version INTEGER NOT NULL DEFAULT 1;
 		Name:    "unreviewed_emergency_execution_ledger",
 		Up:      emergencyExecutionSchema,
 	},
+	{
+		Version: 9,
+		Name:    "host_attested_approval_contract",
+		Up:      hostAttestedApprovalSchema,
+	},
 }
 
 // ApplyMigrations applies any pending migrations in order.

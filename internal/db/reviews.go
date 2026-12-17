@@ -314,6 +314,9 @@ func (db *DB) CheckRequestApprovalStatus(requestID string) (approved bool, rejec
 	if !req.ApprovalPolicy.Valid() {
 		return false, false, fmt.Errorf("unknown request approval policy %q", req.ApprovalPolicy)
 	}
+	if req.ApprovalPolicy == ApprovalPolicyHostAttested {
+		return false, false, ErrHostAttestationRequired
+	}
 	if req.ApprovalPolicy == ApprovalPolicySameHost {
 		// This helper is advisory. Still inspect one consistent signed review
 		// set rather than treating raw rows or the status bit as authority.

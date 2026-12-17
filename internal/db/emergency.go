@@ -161,7 +161,7 @@ func (db *DB) CreateEmergencyExecution(record *EmergencyExecution) error {
 	if record.ConfirmationMethod != EmergencyConfirmationInteractive && record.ConfirmationMethod != EmergencyConfirmationHash {
 		return errors.New("invalid emergency confirmation method")
 	}
-	if !record.ConfiguredApprovalPolicy.Valid() {
+	if !record.ConfiguredApprovalPolicy.ValidForLocalConfig() {
 		return errors.New("invalid configured policy for emergency execution")
 	}
 	if record.Assurance != "" && record.Assurance != AssuranceEmergencyUnreviewed {
@@ -288,7 +288,7 @@ func (db *DB) ListEmergencyExecutions(filter EmergencyExecutionFilter) (_ []*Eme
 	if filter.Status != "" && !filter.Status.Valid() {
 		return nil, errors.New("invalid emergency history status")
 	}
-	if !filter.ConfiguredApprovalPolicy.Valid() {
+	if !filter.ConfiguredApprovalPolicy.ValidForLocalConfig() {
 		return nil, errors.New("invalid configured policy for emergency history")
 	}
 	if filter.Limit == 0 {
@@ -368,7 +368,7 @@ func scanEmergencyExecution(scanner emergencyScanner) (*EmergencyExecution, erro
 	if record.Assurance != AssuranceEmergencyUnreviewed || !record.Status.Valid() {
 		return nil, errors.New("invalid emergency execution category")
 	}
-	if record.ConfiguredApprovalPolicy == "" || !record.ConfiguredApprovalPolicy.Valid() {
+	if record.ConfiguredApprovalPolicy == "" || !record.ConfiguredApprovalPolicy.ValidForLocalConfig() {
 		return nil, errors.New("invalid emergency execution configuration context")
 	}
 	if err := json.Unmarshal([]byte(argv), &record.Command.Argv); err != nil {

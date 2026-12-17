@@ -482,10 +482,13 @@ func TestWatchPollingUpgradesExistingVersionSevenDatabase(t *testing.T) {
 	h := testutil.NewHarness(t)
 	requester := testutil.MakeSession(t, h.DB, testutil.WithProject(h.ProjectDir))
 	request := testutil.MakeRequest(t, h.DB, requester, func(r *db.Request) { r.ApprovalPolicy = db.ApprovalPolicySameHost })
-	// This disposable fixture has no emergency records. Remove only the new
-	// ledger and its migration marker to model the previously published schema.
+	// This disposable fixture has no post-v7 records. Remove only the newer
+	// tables and migration markers to model the previously published v7 schema.
+	watchPolicySQL(t, h.DB, `DROP TABLE host_attested_decisions`)
+	watchPolicySQL(t, h.DB, `DROP TABLE host_attested_reviews`)
+	watchPolicySQL(t, h.DB, `DROP TABLE host_attested_requests`)
 	watchPolicySQL(t, h.DB, `DROP TABLE emergency_executions`)
-	watchPolicySQL(t, h.DB, `DELETE FROM schema_migrations WHERE version = 8`)
+	watchPolicySQL(t, h.DB, `DELETE FROM schema_migrations WHERE version >= 8`)
 	if version, err := h.DB.GetSchemaVersion(); err != nil || version != 7 {
 		t.Fatalf("fixture is not version seven: %d %v", version, err)
 	}

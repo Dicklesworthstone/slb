@@ -92,6 +92,9 @@ func (db *DB) admitRequest(ctx context.Context, r *Request, limits RequestAdmiss
 	if !candidate.ApprovalPolicy.Valid() {
 		return nil, fmt.Errorf("unknown approval policy %q", candidate.ApprovalPolicy)
 	}
+	if candidate.ApprovalPolicy == ApprovalPolicyHostAttested {
+		return nil, ErrHostAttestationRequired
+	}
 	computedHash := ComputeCommandHash(candidate.Command)
 	if candidate.Command.Hash != "" && candidate.Command.Hash != computedHash {
 		return nil, errors.New("request command hash does not match its contents")

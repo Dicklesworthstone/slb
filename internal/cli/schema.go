@@ -41,9 +41,14 @@ var (
 )
 
 var (
-	approvalPolicyValues  = []string{string(db.ApprovalPolicyIndependent), string(db.ApprovalPolicySameHost)}
+	approvalPolicyValues = []string{
+		string(db.ApprovalPolicyIndependent),
+		string(db.ApprovalPolicySameHost),
+		string(db.ApprovalPolicyHostAttested),
+	}
 	reviewAssuranceValues = []string{
 		string(db.AssuranceIndependent),
+		string(db.AssuranceHostAttested),
 		string(db.AssuranceSameHost),
 		string(db.AssuranceLegacyLocal),
 		string(db.AssuranceLegacyUnknown),
