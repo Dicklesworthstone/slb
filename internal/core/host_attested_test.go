@@ -1013,11 +1013,11 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 		}
 		defer db2.Close()
 
-		svc1, err := NewHostAttestedService(f.database, f.verifier)
+		svc1, err := NewHostAttestedService(f.database, f.verifier, WithHostClock(f.clock))
 		if err != nil {
 			t.Fatal(err)
 		}
-		svc2, err := NewHostAttestedService(db2, f.verifier)
+		svc2, err := NewHostAttestedService(db2, f.verifier, WithHostClock(f.clock))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1166,11 +1166,11 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 		}
 		defer db2.Close()
 
-		svc1, err := NewHostAttestedService(f.database, f.verifier)
+		svc1, err := NewHostAttestedService(f.database, f.verifier, WithHostClock(f.clock))
 		if err != nil {
 			t.Fatal(err)
 		}
-		svc2, err := NewHostAttestedService(db2, f.verifier)
+		svc2, err := NewHostAttestedService(db2, f.verifier, WithHostClock(f.clock))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1181,15 +1181,13 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 		}
 
 		for round := 0; round < 10; round++ {
-			now := time.Now().UTC()
-			f.setNow(now)
+			now := f.advance(time.Minute)
 			cmdSpec, effect, _ := buildFileEffect(t, f.project, "rm -f race-veto.txt", targetPath, "pol-race", "fs.unlink", nil)
-			// Alternate tight real-time expiry windows with generous ones so we exercise
-			// expiry, objection, and claim races together under -race.
+			// Alternate tight expiry races (driven concurrently by an expiry
+			// advancer goroutine after setup completes) with generous windows
+			// so expiry, objection, and claim races execute without setup flakes.
 			window := 5 * time.Second
-			if round%2 == 1 {
-				window = 15 * time.Millisecond
-			}
+			raceExpiry := round%2 == 1
 			rec, err := svc1.CreateRequest(context.Background(), HostAttestedRequestOptions{
 				Mode:                db.ApprovalModeHostAttested,
 				ProjectPath:         f.project,
@@ -1221,6 +1219,17 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 			unexpectedErrs := make(chan error, 8)
 			var wg sync.WaitGroup
 
+			if raceExpiry {
+				// Advance the shared host clock past strict expiry concurrently
+				// with the contending objection and execution claim goroutines.
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					f.advance(window + time.Millisecond)
+				}()
+			}
+
 			// Contending late objection.
 			wg.Add(1)
 			vetoAtt := f.attest(t, fmt.Sprintf("r2-rnd-%d", round), reviewer2, time.Hour)
@@ -1236,7 +1245,11 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 				})
 				if err == nil && out.Record.Request.Status == db.StatusRejected {
 					objectionWon.Store(true)
-				} else if err != nil && !errors.Is(err, db.ErrApprovalAlreadyConsumed) && !errors.Is(err, db.ErrReviewNotPending) {
+				} else if err != nil &&
+					!errors.Is(err, db.ErrApprovalAlreadyConsumed) &&
+					!errors.Is(err, db.ErrReviewNotPending) &&
+					!errors.Is(err, ErrApprovalExpired) &&
+					!strings.Contains(err.Error(), "request has expired") {
 					unexpectedErrs <- fmt.Errorf("round %d objection unexpected err: %w", round, err)
 				}
 			}()
@@ -1250,13 +1263,9 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 				}
 				enfAtt := f.attest(t, fmt.Sprintf("e-rnd-%d-%d", round, c), enforcer, time.Hour)
 				dispID := fmt.Sprintf("disp-rnd-%d-%d", round, c)
-				delay := time.Duration(c%3) * 8 * time.Millisecond
-				go func(claimSvc *HostAttestedService, enfAtt db.HostPrincipalAttestation, dispID string, delay time.Duration) {
+				go func(claimSvc *HostAttestedService, enfAtt db.HostPrincipalAttestation, dispID string) {
 					defer wg.Done()
 					<-start
-					if window < time.Second && delay > 0 {
-						time.Sleep(delay)
-					}
 					d, err := claimSvc.ClaimDecision(context.Background(), HostAttestedClaimOptions{
 						Mode:                db.ApprovalModeHostAttested,
 						RequestID:           rec.Request.ID,
@@ -1276,7 +1285,7 @@ func TestHostAttested_RaceExpiryObjectionAndConcurrentClaims(t *testing.T) {
 						!errors.Is(err, db.ErrInvalidTransition) {
 						unexpectedErrs <- fmt.Errorf("round %d claim unexpected err: %w", round, err)
 					}
-				}(claimSvc, enfAtt, dispID, delay)
+				}(claimSvc, enfAtt, dispID)
 			}
 
 			close(start)
