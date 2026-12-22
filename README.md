@@ -25,6 +25,12 @@ Coding agents can get tunnel vision, hallucinate, or misunderstand context. A se
 - **Agent Mail Integration**: Notify reviewers and track audit trails via MCP Agent Mail
 - **TUI Dashboard**: Interactive terminal UI for human reviewers
 
+### Companion skill
+
+The [slb skill](https://jeffreys-skills.md/skills/slb?utm_source=github&utm_campaign=slb) on Jeffrey's Skills.md teaches Claude Code, Codex and other coding
+agents to ask another agent for approval through slb before a dangerous command.
+It needs a paid subscription; slb works without it.
+
 ## Risk Tiers
 
 | Tier | Approvals | Auto-approve | Examples |
