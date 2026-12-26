@@ -72,6 +72,9 @@ var (
 	ErrSessionInactive = errors.New("session is no longer active")
 	// ErrAgentBlocked is returned when the agent is blocked from creating requests.
 	ErrAgentBlocked = errors.New("agent is blocked from creating requests")
+	// ErrRollbackCaptureUnsupported is returned when rollback capture is on and
+	// could not capture the command, so no executor would run it.
+	ErrRollbackCaptureUnsupported = errors.New("rollback capture cannot run this command")
 )
 
 // RequestCreator handles request creation with validation.
@@ -112,6 +115,11 @@ type RequestCreatorConfig struct {
 	AgentMailThread string
 	// AgentMailSender optional sender name.
 	AgentMailSender string
+	// RollbackCapture is general.enable_rollback_capture: the executors will
+	// capture rollback state before running an approved request, so a command
+	// capture cannot handle is refused at admission. Callers that execute
+	// through that capture set it from their configuration.
+	RollbackCapture bool
 }
 
 // DefaultRequestCreatorConfig returns the default configuration.
@@ -237,6 +245,18 @@ func (rc *RequestCreator) createRequestOnce(ctx context.Context, opts CreateRequ
 		}, nil
 	}
 
+	// With rollback capture on, every executor captures state before running
+	// an approved request, and capture refuses a shell command that is not one
+	// literal command. Refuse it here, with the same rule, before a CAUTION
+	// delay or a reviewer's approval is spent on a request no executor will
+	// run (GH #38). A SAFE command above runs without capture, as before.
+	if rc.config != nil && rc.config.RollbackCapture {
+		if _, err := rollbackCommandTokens(cmdSpec); err != nil {
+			return nil, fmt.Errorf("%w: %v; submit one literal command per request, or set general.enable_rollback_capture = false",
+				ErrRollbackCaptureUnsupported, err)
+		}
+	}
+
 	// Expired requests still occupy a pending slot until their policy makes a
 	// durable decision. Resolve this requester's expired work even without a
 	// daemon; the atomic admission below still decides who gets the free slot.
@@ -250,8 +270,13 @@ func (rc *RequestCreator) createRequestOnce(ctx context.Context, opts CreateRequ
 	// Opaque execution (a computed command word, or a program read from an
 	// unknown feed) is at least CAUTION for hooks; an explicit request keeps
 	// the unmatched-command escalation so it never gets a weaker quorum.
-	if !classification.NeedsApproval || (classification.Opaque && classification.Tier == RiskTierCaution &&
-		classification.MatchedPattern == "unresolved_execution") {
+	// The same holds for a CAUTION command with a segment no rule matches, an
+	// opaque part or a parse error: the CAUTION timer never approves those
+	// (AdvancePendingRequest), so CAUTION's quorum of zero would leave them
+	// waiting for a review they do not ask for (GH #37).
+	neverAutomatic := classification.Tier == RiskTierCaution &&
+		(classification.HasUnmatchedSegment || classification.Opaque || classification.ParseError)
+	if !classification.NeedsApproval || neverAutomatic {
 		classification.Tier = RiskTierDangerous
 		classification.MinApprovals = rc.patternEngine.RequiredApprovals(RiskTierDangerous, -1)
 		classification.NeedsApproval = true

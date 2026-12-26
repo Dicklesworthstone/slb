@@ -144,6 +144,8 @@ func requestAdmissionFailureResponse(err error) map[string]any {
 		code = "rate_limit_exceeded"
 	case errors.Is(err, core.ErrPreflightRequired):
 		code = "preflight_required"
+	case errors.Is(err, core.ErrRollbackCaptureUnsupported):
+		code = "rollback_capture_unsupported"
 	}
 	resp := map[string]any{
 		"status": "request_failed", "code": code,

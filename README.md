@@ -367,6 +367,11 @@ protected operand makes a recursive deletion CRITICAL.
 | `git branch -d` | Delete local branch |
 | `npm/pip uninstall` | Package removal |
 
+The delay approves a CAUTION command only when every segment matched a rule.
+A CAUTION command with a segment no rule matches (such as `cd /tmp && rm gone.txt`),
+an opaque part or a parse error is stored as DANGEROUS and asks for the dangerous
+quorum, as a wholly unmatched command does.
+
 ### SAFE (skip review)
 
 | Pattern | Description |
@@ -825,6 +830,12 @@ Before executing, `slb` can capture state for potential rollback:
 enable_rollback_capture = true
 max_rollback_size_mb = 100
 ```
+
+With capture on, a shell command that is not one literal command (a redirect,
+`&&`, `;`, a substitution) is refused when the request is made: capture cannot
+snapshot it, so no executor would run it. Submit one literal command per
+request, or set `enable_rollback_capture = false`. SAFE commands run without
+capture and are not affected.
 
 Each execution attempt captures fresh state. Its recovery path is recorded
 atomically with the successful execution claim, so a refused or competing

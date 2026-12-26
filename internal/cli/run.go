@@ -468,6 +468,7 @@ func toRequestCreatorConfig(cfg config.Config) *core.RequestCreatorConfig {
 		AgentMailThread:            cfg.Integrations.AgentMailThread,
 		AgentMailSender:            "",
 		RequestJournalEnabled:      cfg.Notifications.Requests.Enabled,
+		RollbackCapture:            cfg.General.EnableRollbackCapture,
 	}
 }
 
