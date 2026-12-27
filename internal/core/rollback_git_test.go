@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
 )
@@ -280,5 +282,48 @@ func TestGitRollbackDoesNotRunDiffPrograms(t *testing.T) {
 	}
 	if !bytes.Contains(patch, []byte("+changed")) {
 		t.Fatal("capture did not preserve a usable builtin patch")
+	}
+}
+
+// lateRollbackWriter stands in for a capture this process schedules late:
+// its first write returns only after delay. It has no ReadFrom, so a copy
+// cannot bypass that delay.
+type lateRollbackWriter struct {
+	delay  time.Duration
+	once   sync.Once
+	buffer bytes.Buffer
+}
+
+func (w *lateRollbackWriter) Write(data []byte) (int, error) {
+	w.once.Do(func() { time.Sleep(w.delay) })
+	return w.buffer.Write(data)
+}
+
+func (w *lateRollbackWriter) String() string { return w.buffer.String() }
+
+// A Git command that finished keeps its output and succeeds however late the
+// capture reads it; a one-second WaitDelay used to fail such captures and
+// restores on a busy host.
+func TestGitSnapshotCommandKeepsOutputForLateCapture(t *testing.T) {
+	root := newGitRecoveryRepo(t)
+	late := &lateRollbackWriter{delay: 1500 * time.Millisecond}
+	budget := &rollbackBudgetWriter{writer: late, remaining: 1 << 20, limited: true}
+	if err := runGitSnapshotCommand(context.Background(), root, budget, "rev-parse", "HEAD"); err != nil {
+		t.Fatalf("late capture failed a finished Git command: %v", err)
+	}
+	if head := strings.TrimSpace(late.String()); len(head) != 40 {
+		t.Fatalf("capture lost Git's output: %q", late.String())
+	}
+}
+
+// Output past the capture budget fails the capture instead of leaving a
+// truncated artifact.
+func TestGitSnapshotCommandReportsBudgetOverflow(t *testing.T) {
+	root := newGitRecoveryRepo(t)
+	var out bytes.Buffer
+	budget := &rollbackBudgetWriter{writer: &out, remaining: 8, limited: true}
+	err := runGitSnapshotCommand(context.Background(), root, budget, "rev-parse", "HEAD")
+	if err == nil || !strings.Contains(err.Error(), "exceeds max size") {
+		t.Fatalf("capture over budget was not refused: %v", err)
 	}
 }

@@ -3,10 +3,8 @@
 package git
 
 import (
-	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,8 +17,8 @@ const historyGitHolderMarker = "SLB_TEST_HISTORY_GIT_HOLDER_MARKER"
 
 // A process outside Git's process group that still holds Git's output, as a
 // child this program is forking at the same moment does until its exec,
-// neither fails nor delays a Git command that has finished.
-func TestRunHistoryGitProcessIgnoresHolderOutsideGitGroup(t *testing.T) {
+// neither fails nor delays a history Git command that has finished.
+func TestHistoryGitIgnoresHolderOutsideGitGroup(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "holder")
 	program := filepath.Join(t.TempDir(), "git-fixture")
 	script := "#!/bin/sh\n" +
@@ -33,16 +31,14 @@ func TestRunHistoryGitProcessIgnoresHolderOutsideGitGroup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, program)
-	command.Env = append(os.Environ(), "SLB_TEST_HELPER="+os.Args[0], historyGitHolderMarker+"="+marker)
-	configureHistoryGitProcess(command)
-	var stdout, stderr bytes.Buffer
-	heldOpen, err := runHistoryGitProcess(ctx, command, nil, &stdout, &stderr)
+	history := &historyGit{binary: program, repository: t.TempDir(),
+		env: append(os.Environ(), "SLB_TEST_HELPER="+os.Args[0], historyGitHolderMarker+"="+marker)}
+	stdout, err := history.run(ctx, nil, "status")
 	returned := time.Now()
 
 	content, readErr := os.ReadFile(marker)
 	if readErr != nil {
-		t.Fatalf("holder never started: %v (stderr %q)", readErr, stderr.String())
+		t.Fatalf("holder never started: %v (%v)", readErr, err)
 	}
 	if pid, convErr := strconv.Atoi(strings.TrimSpace(string(content))); convErr == nil && pid > 0 {
 		// The holder sleeps far longer than this test needs; it is ours to stop.
@@ -52,8 +48,8 @@ func TestRunHistoryGitProcessIgnoresHolderOutsideGitGroup(t *testing.T) {
 	if statErr != nil {
 		t.Fatal(statErr)
 	}
-	if err != nil || heldOpen || stdout.String() != "done" {
-		t.Fatalf("holder outside Git's group failed the command: held open %v, %v, stdout %q", heldOpen, err, stdout.String())
+	if err != nil || stdout != "done" {
+		t.Fatalf("holder outside Git's group failed the command: %v, stdout %q", err, stdout)
 	}
 	if waited := returned.Sub(info.ModTime()); waited > 15*time.Second {
 		t.Fatalf("command waited %v for a process outside Git's group", waited)
@@ -66,7 +62,7 @@ func TestRunHistoryGitProcessIgnoresHolderOutsideGitGroup(t *testing.T) {
 func TestHistoryGitPipeHolderHelper(t *testing.T) {
 	marker := os.Getenv(historyGitHolderMarker)
 	if marker == "" {
-		t.Skip("helper process for TestRunHistoryGitProcessIgnoresHolderOutsideGitGroup")
+		t.Skip("helper process for TestHistoryGitIgnoresHolderOutsideGitGroup")
 	}
 	if err := syscall.Setpgid(0, 0); err != nil {
 		os.Exit(2)

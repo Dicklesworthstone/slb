@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 )
 
 // GitRollbackData describes a restorable HEAD -> index -> worktree snapshot.
@@ -209,13 +210,12 @@ func runGitSnapshotCommand(ctx context.Context, dir string, output io.Writer, ar
 	}
 	commandArgs := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", commandArgs...)
-	cmd.Dir, cmd.Env = dir, os.Environ()
-	cmd.Stdout = output
+	// On Unix execpipe sees Git exit and reads its output itself; WaitDelay
+	// bounds draining only where it cannot.
+	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, os.Environ(), time.Second
 	stderr := &outputCapture{limit: 64 << 10}
-	cmd.Stderr = stderr
-	cmd.WaitDelay = time.Second
 	stopGroup := configureCommandCancellation(cmd, false)
-	err := cmd.Run()
+	err := execpipe.Run(ctx, cmd, nil, output, stderr)
 	if err != nil {
 		if stopGroup != nil {
 			if stopErr := stopGroup(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {

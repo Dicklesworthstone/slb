@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 )
 
 // AttachmentConfig holds configuration for attachment handling.
@@ -347,14 +348,13 @@ func RunContextCommand(ctx context.Context, command string, config *AttachmentCo
 
 	stdout := &cappedBuffer{max: config.MaxOutputSize}
 	stderr := &cappedBuffer{max: config.MaxOutputSize}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	// Context attachments are noninteractive. Reuse execution's process-group
-	// cancellation, and bound pipe draining even when the shell exits first.
+	// cancellation; execpipe reports a shell that exits while a descendant keeps
+	// its output open, and WaitDelay bounds that wait where it cannot.
 	cmd.WaitDelay = time.Second
 	stopGroup := configureCommandCancellation(cmd, false)
 
-	runErr := cmd.Run()
+	runErr := execpipe.Run(execCtx, cmd, nil, stdout, stderr)
 	if runErr != nil {
 		if stopGroup != nil {
 			if stopErr := stopGroup(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {

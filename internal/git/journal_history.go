@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 )
 
 const (
@@ -463,14 +464,14 @@ func (g *historyGit) run(ctx context.Context, input []byte, args ...string) (str
 	configureHistoryGitProcess(command)
 	stdout := &historyCommandOutput{limit: historyGitOutputLimit, cancel: cancel}
 	stderr := &historyCommandOutput{limit: historyGitErrorLimit, cancel: cancel}
-	heldOpen, err := runHistoryGitProcess(commandCtx, command, input, stdout, stderr)
+	err := execpipe.Run(commandCtx, command, input, stdout, stderr)
 	if stdout.exceeded || stderr.exceeded {
 		return "", fmt.Errorf("git %s output exceeded the history export bound", args[0])
 	}
 	if commandCtx.Err() != nil {
 		return "", fmt.Errorf("git %s: %w", args[0], commandCtx.Err())
 	}
-	if heldOpen {
+	if errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("git %s left a process holding its output open after it exited", args[0])
 	}
 	if err != nil {
@@ -481,122 +482,6 @@ func (g *historyGit) run(ctx context.Context, input []byte, args ...string) (str
 		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}
 	return stdout.String(), nil
-}
-
-// runHistoryGitProcess runs command with input on its stdin and copies its
-// output to stdout and stderr. It reports whether a process Git started (a
-// broken wrapper's background child) still held the output open after Git
-// itself exited.
-//
-// Git writes into pipes this function reads itself, so Wait returns as soon
-// as Git exits. Everything Git wrote is then either read already or waiting in
-// the pipe, so the readers empty the pipes without blocking and stop: no timer
-// and no other process decides when a finished command's output is complete.
-// os/exec instead copied output in goroutines until end of file and closed
-// the pipes a fixed WaitDelay after exit. That failed finished commands on a
-// busy host, both when this process got no CPU for longer than the delay and
-// when a child this process was starting concurrently still held copies of
-// the pipes, as every forked child does until its exec.
-func runHistoryGitProcess(ctx context.Context, command *exec.Cmd, input []byte, stdout, stderr io.Writer) (bool, error) {
-	outRead, outWrite, err := os.Pipe()
-	if err != nil {
-		return false, err
-	}
-	errRead, errWrite, err := os.Pipe()
-	if err != nil {
-		closeHistoryFiles(outRead, outWrite)
-		return false, err
-	}
-	var inRead, inWrite *os.File
-	if len(input) > 0 {
-		if inRead, inWrite, err = os.Pipe(); err != nil {
-			closeHistoryFiles(outRead, outWrite, errRead, errWrite)
-			return false, err
-		}
-		command.Stdin = inRead
-	}
-	command.Stdout, command.Stderr = outWrite, errWrite
-	err = command.Start()
-	// The child has its own copies; end of file arrives only once ours are closed.
-	closeHistoryFiles(outWrite, errWrite, inRead)
-	if err != nil {
-		closeHistoryFiles(outRead, errRead, inWrite)
-		return false, err
-	}
-	if inWrite != nil {
-		go func() {
-			// Git may exit without reading all of it; that write error is harmless.
-			_, _ = inWrite.Write(input)
-			_ = inWrite.Close()
-		}()
-	}
-	pipes := []*historyGitPipe{
-		{file: outRead, sink: stdout, drained: make(chan struct{})},
-		{file: errRead, sink: stderr, drained: make(chan struct{})},
-	}
-	for _, pipe := range pipes {
-		go pipe.read()
-	}
-	err = command.Wait()
-	signalled := true
-	for _, pipe := range pipes {
-		signalled = signalHistoryGitExit(pipe.file) && signalled
-	}
-	for _, pipe := range pipes {
-		if signalled {
-			<-pipe.drained
-			continue
-		}
-		// A reader that cannot be told reads to end of file, within ctx.
-		select {
-		case <-pipe.drained:
-		case <-ctx.Done():
-			closeHistoryFiles(outRead, errRead)
-			<-pipe.drained
-		}
-	}
-	heldOpen := false
-	for _, pipe := range pipes {
-		heldOpen = heldOpen || pipe.held
-	}
-	closeHistoryFiles(outRead, errRead, inWrite)
-	return heldOpen && historyGitGroupAlive(command), err
-}
-
-type historyGitPipe struct {
-	file    *os.File
-	sink    io.Writer
-	held    bool
-	drained chan struct{}
-}
-
-// read copies the pipe to its sink until end of file or, once told that Git
-// has exited, until the pipe is empty. held records that it was empty while a
-// process still held its write end.
-func (p *historyGitPipe) read() {
-	defer close(p.drained)
-	buffer := make([]byte, 32*1024)
-	for {
-		n, err := p.file.Read(buffer)
-		if n > 0 {
-			_, _ = p.sink.Write(buffer[:n])
-		}
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			p.held = readHistoryGitBuffered(p.file, p.sink, buffer)
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func closeHistoryFiles(files ...*os.File) {
-	for _, file := range files {
-		if file != nil {
-			_ = file.Close()
-		}
-	}
 }
 
 type historyCommandOutput struct {

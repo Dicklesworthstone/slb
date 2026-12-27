@@ -66,6 +66,16 @@ func TestCommandProcessHelper(t *testing.T) {
 	if err := child.Start(); err != nil {
 		os.Exit(2)
 	}
+	if mode == "orphan" || mode == "failed-orphan" {
+		// Exit only once the writer is running with our output, so the test
+		// sees a live descendant however soon the runner reacts to our exit.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		started := waitProcessHeartbeat(ctx, directory)
+		cancel()
+		if !started {
+			os.Exit(2)
+		}
+	}
 	if mode == "orphan" {
 		os.Exit(0) // Writer still owns our inherited stdout/stderr pipe.
 	}

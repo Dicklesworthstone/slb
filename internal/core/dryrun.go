@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 	"github.com/mattn/go-shellwords"
 )
 
@@ -104,11 +105,9 @@ func runDryRunProcess(ctx context.Context, tokens []string, cwd string) (string,
 	cmd.WaitDelay = time.Second
 	stdout := &outputCapture{limit: maxCapturedOutputBytes}
 	stderr := &outputCapture{limit: maxCapturedOutputBytes}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	stopGroup := configureCommandCancellation(cmd, false)
 
-	err := cmd.Run()
+	err := execpipe.Run(ctx, cmd, nil, stdout, stderr)
 	var stopErr error
 	if err != nil && stopGroup != nil {
 		stopErr = stopGroup()

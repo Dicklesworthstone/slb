@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 	"github.com/mattn/go-shellwords"
 )
 
@@ -1525,11 +1526,10 @@ func runKubernetesCommand(ctx context.Context, cwd string, files []KubernetesCon
 		args = append([]string{"--kubeconfig=" + paths[0]}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "kubectl", args...)
-	cmd.Dir, cmd.Env, cmd.Stdin = cwd, env, bytes.NewReader(input)
+	cmd.Dir, cmd.Env, cmd.WaitDelay = cwd, env, time.Second
 	stdout := &outputCapture{limit: int(limit)}
-	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = stdout, io.Discard, time.Second
 	stopGroup := configureCommandCancellation(cmd, false)
-	err := cmd.Run()
+	err := execpipe.Run(ctx, cmd, input, stdout, io.Discard)
 	if err != nil {
 		if stopGroup != nil {
 			if stopErr := stopGroup(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
