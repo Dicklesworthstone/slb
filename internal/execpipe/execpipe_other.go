@@ -5,6 +5,7 @@ package execpipe
 import (
 	"os"
 	"os/exec"
+	"time"
 )
 
 // Readers here cannot be told that the command exited, so they read to end of
@@ -13,7 +14,7 @@ import (
 
 func checkProcessGroup(*exec.Cmd) error { return nil }
 
-func signalExit(*os.File) bool { return false }
+func setStop(*os.File, time.Time) bool { return false }
 
 func readBuffered(*os.File, func([]byte) bool, []byte) bool { return false }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 	"golang.org/x/term"
 )
 
@@ -116,8 +117,11 @@ func runCommand(ctx context.Context, spec *db.CommandSpec, logPath string, strea
 	cmd.Env = os.Environ()
 
 	// A descendant can inherit an output pipe after the direct child exits or
-	// is killed. Bound pipe draining so it cannot defeat the execution timeout.
-	// Descendants deliberately escaping their process group may still survive.
+	// is killed. In its own process group, execpipe reports such a descendant
+	// as soon as the command exits; an interactive command keeps the
+	// terminal's group, and there WaitDelay bounds how long that descendant's
+	// output is read. Descendants deliberately escaping their process group
+	// may still survive.
 	cmd.WaitDelay = time.Second
 
 	outputBuf := &outputCapture{limit: maxCapturedOutputBytes}
@@ -129,14 +133,22 @@ func runCommand(ctx context.Context, spec *db.CommandSpec, logPath string, strea
 		writers = append(writers, logFile)
 	}
 	multiWriter := io.MultiWriter(writers...)
-	cmd.Stdout = multiWriter
-	cmd.Stderr = multiWriter
 	cmd.Stdin = os.Stdin
-	stopGroup := configureCommandCancellation(cmd, term.IsTerminal(int(os.Stdin.Fd())))
+	interactive := term.IsTerminal(int(os.Stdin.Fd()))
+	stopGroup := configureCommandCancellation(cmd, interactive)
+	// execpipe reads the output itself, so a command that finished is not
+	// failed because this process read its output late (on a busy host, or
+	// behind a slow reader of the stream). Stdout and stderr share one pipe.
+	start := execpipe.Start
+	if stopGroup == nil {
+		// No process group of its own: interactive, or not Unix.
+		start = execpipe.StartForeground
+	}
 
 	// Record the child PID as soon as it starts so an orphaned child remains
 	// traceable if the caller is killed before the footer is written.
-	if err := cmd.Start(); err != nil {
+	process, err := start(ctx, cmd, nil, multiWriter, multiWriter)
+	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -158,7 +170,7 @@ func runCommand(ctx context.Context, spec *db.CommandSpec, logPath string, strea
 	if startErr != nil {
 		cancelCommand()
 	}
-	err := cmd.Wait()
+	err = process.Wait()
 	// Stop remaining group members on failure, including a shell that exits
 	// while a background child keeps our output pipe open. Wait may report
 	// ExitError instead of ErrWaitDelay when both failures occur.

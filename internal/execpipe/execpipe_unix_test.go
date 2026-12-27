@@ -194,3 +194,140 @@ func TestHolderOutsideGroupHelper(t *testing.T) {
 	time.Sleep(time.Minute)
 	os.Exit(0)
 }
+
+// serialWriter records whether two of its writes ever ran at once.
+type serialWriter struct {
+	mu      sync.Mutex
+	active  int
+	overlap bool
+	buffer  bytes.Buffer
+}
+
+func (w *serialWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	w.active++
+	w.overlap = w.overlap || w.active > 1
+	w.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.active--
+	return w.buffer.Write(data)
+}
+
+// One writer for stdout and stderr gets the output in the order the command
+// wrote it, one write at a time, as os/exec gives it.
+func TestRunSharesOnePipeForOneWriter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	command := groupCommand(ctx, `for i in 1 2 3 4 5 6 7 8; do echo "out$i"; echo "err$i" >&2; done`)
+	output := &serialWriter{}
+	if err := Run(ctx, command, nil, output, output); err != nil {
+		t.Fatal(err)
+	}
+	var want strings.Builder
+	for i := 1; i <= 8; i++ {
+		want.WriteString("out" + strconv.Itoa(i) + "\nerr" + strconv.Itoa(i) + "\n")
+	}
+	if output.buffer.String() != want.String() || output.overlap {
+		t.Fatalf("output %q (overlapping writes: %v), want %q", output.buffer.String(), output.overlap, want.String())
+	}
+}
+
+// writerFunc cannot be compared: == between two of them panics at run time.
+type writerFunc func([]byte) (int, error)
+
+func (write writerFunc) Write(data []byte) (int, error) { return write(data) }
+
+// Writers that cannot be compared are different writers, as os/exec treats
+// them, so each keeps its own output.
+func TestRunTreatsUncomparableWritersAsDifferent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	command := groupCommand(ctx, `printf out; printf err >&2`)
+	var stdout, stderr bytes.Buffer
+	err := Run(ctx, command, nil, writerFunc(stdout.Write), writerFunc(stderr.Write))
+	if err != nil || stdout.String() != "out" || stderr.String() != "err" {
+		t.Fatalf("err %v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
+	}
+}
+
+func foregroundCommand(ctx context.Context, script string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", script)
+}
+
+// A command in this process's group also keeps its output and success when
+// it is read later than its WaitDelay.
+func TestStartForegroundKeepsOutputForLateReader(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	command := foregroundCommand(ctx, `printf 'tree %s\n' "$(cat)"; printf warning >&2`)
+	command.WaitDelay = 200 * time.Millisecond
+	stdout := &lateWriter{delay: 1500 * time.Millisecond}
+	var stderr bytes.Buffer
+	process, err := StartForeground(ctx, command, []byte("abc"), stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Wait(); err != nil {
+		t.Fatalf("late reader failed a finished command: %v", err)
+	}
+	if stdout.String() != "tree abc\n" || stderr.String() != "warning" {
+		t.Fatalf("output lost: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+}
+
+// Output a descendant still writes after the command exits is read while it
+// arrives within WaitDelay, as os/exec reads it.
+func TestStartForegroundReadsHeldOutputWithinWaitDelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	command := foregroundCommand(ctx, `printf before; (sleep 0.3; printf after) &`)
+	command.WaitDelay = 20 * time.Second
+	var stdout, stderr bytes.Buffer
+	process, err := StartForeground(ctx, command, nil, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Wait(); err != nil || stdout.String() != "beforeafter" {
+		t.Fatalf("held output within WaitDelay: %v, stdout %q", err, stdout.String())
+	}
+}
+
+// Output held open past WaitDelay is reported as ErrWaitDelay once the delay
+// ends, with everything the command wrote before it exited.
+func TestStartForegroundReportsOutputHeldPastWaitDelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	command := foregroundCommand(ctx, `printf before; (sleep 5; printf late) &`)
+	command.WaitDelay = 300 * time.Millisecond
+	var stdout, stderr bytes.Buffer
+	started := time.Now()
+	process, err := StartForeground(ctx, command, nil, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = process.Wait()
+	if !errors.Is(err, exec.ErrWaitDelay) || stdout.String() != "before" {
+		t.Fatalf("held output past WaitDelay: %v, stdout %q", err, stdout.String())
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("waited %s for output held past a 300ms WaitDelay", elapsed)
+	}
+}
+
+// With no WaitDelay, output held after the command exits is read to end of
+// file, even once ctx is done, as os/exec reads it.
+func TestStartForegroundWithoutWaitDelayReadsToEndOfFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	command := exec.Command("/bin/sh", "-c", `printf before; (sleep 0.3; printf after) &`)
+	var stdout, stderr bytes.Buffer
+	process, err := StartForeground(ctx, command, nil, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Wait(); err != nil || stdout.String() != "beforeafter" {
+		t.Fatalf("held output without WaitDelay: %v, stdout %q", err, stdout.String())
+	}
+}

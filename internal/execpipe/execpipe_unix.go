@@ -22,9 +22,9 @@ func checkProcessGroup(command *exec.Cmd) error {
 	return nil
 }
 
-// signalExit tells a reader blocked on file that the command has exited.
-func signalExit(file *os.File) bool {
-	return file.SetReadDeadline(time.Now()) == nil
+// setStop wakes a reader blocked on file at the given time.
+func setStop(file *os.File, at time.Time) bool {
+	return file.SetReadDeadline(at) == nil
 }
 
 // readBuffered empties file without waiting, passing what it reads to write.

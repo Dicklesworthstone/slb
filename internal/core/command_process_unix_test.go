@@ -242,3 +242,25 @@ func TestProcessGroupCancellationBeforeStartIsHarmless(t *testing.T) {
 		t.Fatal("unstarted command must not signal the caller's process group")
 	}
 }
+
+// A command that finished keeps its output and its success however late its
+// stream is read. os/exec closed the output pipe one WaitDelay after exit, so
+// a stream (or a busy host) slower than that recorded a command that had run
+// as failed and cut the end of its output.
+func TestRunCommandKeepsOutputForLateStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	logPath := filepath.Join(t.TempDir(), "command.log")
+	stream := &lateRollbackWriter{delay: 1500 * time.Millisecond}
+	script := "printf out; printf ' err' >&2; printf ' end'"
+	spec := &db.CommandSpec{Raw: script, Argv: []string{"/bin/sh", "-c", script}}
+	result, err := RunCommand(ctx, spec, logPath, stream)
+	if err != nil || result == nil || result.ExitCode != 0 {
+		t.Fatalf("late stream failed a finished command: %+v, %v", result, err)
+	}
+	const want = "out err end"
+	logged, readErr := os.ReadFile(logPath)
+	if result.Output != want || stream.String() != want || readErr != nil || !strings.Contains(string(logged), want) {
+		t.Fatalf("output lost: captured %q, streamed %q, logged %q (%v)", result.Output, stream.String(), logged, readErr)
+	}
+}
