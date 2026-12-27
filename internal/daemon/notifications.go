@@ -17,6 +17,7 @@ import (
 	"github.com/Dicklesworthstone/slb/internal/config"
 	"github.com/Dicklesworthstone/slb/internal/core"
 	"github.com/Dicklesworthstone/slb/internal/db"
+	"github.com/Dicklesworthstone/slb/internal/execpipe"
 	"github.com/charmbracelet/log"
 )
 
@@ -439,15 +440,30 @@ func SendDesktopNotification(ctx context.Context, title, message string) error {
 }
 
 func runNoOutput(parent context.Context, name string, args ...string) error {
-	ctx, cancel := context.WithTimeout(parent, desktopNotificationLimit)
+	return runNoOutputWithin(parent, desktopNotificationLimit, name, args...)
+}
+
+// runNoOutputWithin runs a notification helper for at most limit, keeping a
+// bounded copy of its output for the error it returns.
+func runNoOutputWithin(parent context.Context, limit time.Duration, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = os.Environ()
 	output := &notificationOutput{}
-	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = time.Second
 	stopGroup := core.ConfigureNoninteractiveCommandCancellation(cmd)
-	err := cmd.Run()
+	// execpipe reads the helper's output itself, so a helper that has exited
+	// is not reported failed, and its alert sent again, because this process
+	// read that output late on a busy host. One writer gets one pipe.
+	start := execpipe.Start
+	if stopGroup == nil {
+		start = execpipe.StartForeground
+	}
+	process, err := start(ctx, cmd, nil, output, output)
+	if err == nil {
+		err = process.Wait()
+	}
 	if err != nil {
 		if stopGroup != nil {
 			if stopErr := stopGroup(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
