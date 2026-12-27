@@ -559,3 +559,39 @@ func TestSyncRequestHistoryGitProcessBounds(t *testing.T) {
 		})
 	}
 }
+
+// A Git command that exited cleanly keeps all its output even when the reader
+// is late, as on a host too busy to schedule this process for a while: a fixed
+// post-exit timer used to close the pipes and fail such commands.
+func TestRunHistoryGitProcessKeepsOutputForLateReader(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture programs use /bin/sh")
+	}
+	program := filepath.Join(t.TempDir(), "git-fixture")
+	script := "#!/bin/sh\nprintf 'tree %s\\n' \"$(cat)\"\nprintf warning >&2\n"
+	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(context.Background(), program)
+	configureHistoryGitProcess(command)
+	stdout := &lateHistoryWriter{delay: 1500 * time.Millisecond}
+	var stderr bytes.Buffer
+	heldOpen, err := runHistoryGitProcess(context.Background(), command, []byte("abc"), stdout, &stderr)
+	if err != nil || heldOpen {
+		t.Fatalf("finished Git command failed for a late reader: held open %v, %v", heldOpen, err)
+	}
+	if got := stdout.buffer.String(); got != "tree abc\n" || stderr.String() != "warning" {
+		t.Fatalf("output lost: stdout %q, stderr %q", got, stderr.String())
+	}
+}
+
+type lateHistoryWriter struct {
+	delay  time.Duration
+	once   sync.Once
+	buffer bytes.Buffer
+}
+
+func (w *lateHistoryWriter) Write(data []byte) (int, error) {
+	w.once.Do(func() { time.Sleep(w.delay) })
+	return w.buffer.Write(data)
+}
